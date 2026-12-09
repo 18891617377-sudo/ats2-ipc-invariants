@@ -1,0 +1,1301 @@
+% full-en.tex --- LNCS ** scripts/build-tex.py ** md
+% python3 scripts/build-tex.py
+% Venue: ESOP (LNCS). Research track: no submission page limit, camera-ready <=25 pp.
+%                             Experience reports: <=15 pp (submission and camera-ready). Both double-blind.
+% Compile: pdfLaTeX (twice). Bibliography is embedded (references.tex), no bibtex pass.
+% KNOWN RISK: wide longtables may overflow the 119mm LNCS text width; see OVERLEAF_GUIDE.md.
+\documentclass[runningheads]{llncs}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{url}
+\usepackage{calc}
+\usepackage[htt]{hyphenat} % \texttt (note: \S{}4 12 >50pt )
+\newcounter{none}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+% ** note** 2 +
+\title{How Far Can Dependent Types Take a Microkernel?\\
+An Empirical Study of IPC Invariants in ATS2}
+\titlerunning{How Far Can Dependent Types Take a Microkernel?}
+\author{XinYu Pan}
+\institute{\email{18891617377@163.com}}
+\maketitle
+
+\begin{abstract}
+\textbf{What does writing microkernel IPC invariants into dependent
+types actually buy?} We report a bounded empirical study on ATS2
+(Postiats 0.4.2). We propose a \textbf{five-piece acceptance discipline}
+(positive example / counterexample / ablation / argument /
+compilability), mechanize the counterexample discipline (14
+counterexamples assert not only \texttt{rc=1} but that the diagnostic
+\emph{points at the claimed constraint}), and turn ``what the type layer
+cannot express'' into reproducible \textbf{negative evidence} via
+deliberate gap probes.
+
+Results: four invariant-level mechanisms reach \textbf{4/4}; of 82
+models, the \textbf{48 that pass type checking all compile (48/48; the
+denominator is 48, not 82)}; at whole-system granularity G1 is
+\textbf{4/5} and G2 reaches ``type-level interleaving plus one
+explicitly reified pointer-arithmetic step'' (\textbf{layer B}, not
+purely type-level); four runtime evidences (same-cycle read/write,
+per-cell multi-element, dual-buffer transfer, ring-queue FIFO) each come
+with a negative control. All 38 compile failures that we hit trace back
+to \textbf{seven writing/build conventions}, none to a language defect.
+
+Boundaries: we list \textbf{eight} capability limits in two families
+(expressiveness of the type layer; platform and trust), and we state
+plainly that the \textbf{machine-checked proof layer is 0}---our
+arguments are argument \emph{forms}, not checked theorems; all runtime
+evidence is single-threaded with buffers of at most 3 cells. We do not
+replace seL4-style end-to-end verification; we offer earlier, cheaper,
+local feedback during coding, and we are explicit that such feedback
+does not compose into whole-system guarantees.
+
+\textbf{Keywords.} dependent types; ATS2; microkernel IPC; linear views;
+acceptance discipline; negative results; experience report.
+
+\subsubsection*{Keywords}
+dependent types, ATS2, microkernel IPC, linear views, acceptance discipline, negative results.
+\end{abstract}
+
+\section{1 Introduction}\label{introduction}
+
+\subsection{1.1 A question that is harder than it
+looks}\label{a-question-that-is-harder-than-it-looks}
+
+\textbf{What does writing microkernel IPC invariants into a dependently
+typed language actually buy?}
+
+The question is not rhetorical. seL4 answered the ``how far can it go''
+question with end-to-end machine verification (SOSP 2009, pp.~207--220,
+\cite{sel4sosp}; journal versions \cite{sel4tocs}, CACM \cite{sel4cost}): specification to C to
+binary, covering functional correctness. That cost is out of reach for
+most projects, so dependently typed languages (ATS, F*, Verus and
+friends) are expected to offer something cheaper: put the invariant in
+the signature and let the type checker carry part of the proof.
+
+In practice we ran into a threshold that is \textbf{not} about
+expressiveness but about \emph{landing}. Our starting point was the
+plain sentence ``we wrote the invariants into the signatures and type
+checking passes''; we assumed that meant we were done, and we were wrong
+three times in a row. Does it generate legal C? Does it run? And is the
+invariant \emph{actually} held by the type system? Our answers came out
+as \textbf{not necessarily}, \textbf{not necessarily}, \textbf{not
+necessarily} --- and that triple is the skeleton of this paper.
+
+\subsection{1.2 Problem statement: four layers that
+decouple}\label{problem-statement-four-layers-that-decouple}
+
+``Verification'' on ATS2 splits into layers that can each fail
+independently: \textbf{L1 type-level expression} (a view or static term
+appears in the signature; it says what we \emph{want} to constrain, not
+that the constraint bites), \textbf{L2 type checking}
+(\texttt{patsopt\ -tc\ =\ 0}; if the checker is sound the constraint
+holds, but legal C is not implied), \textbf{L3 compilability}
+(\texttt{patscc\ -c\ =\ 0}; runtime correctness is not implied),
+\textbf{L4 runtime correctness} (correct on this path and these inputs,
+not in general). We report each layer with its criterion, its evidence,
+and \textbf{what it does not guarantee}; the fifth layer, a
+machine-checked proof, is \textbf{not attained} here (see the
+terminology note in \S{}3.0).
+
+In our measurements L2 and L3 decoupled \textbf{38 times} (38 of 82
+models pass \texttt{-tc} yet fail to compile), L3 and L4 decoupled
+(without \texttt{-DATS\_MEMALLOC\_LIBC} linking fails outright), and L4
+never becomes a checked theorem. So the paper is \textbf{layered
+empirical work}: not ``we verified microkernel IPC'', but
+``\textbf{under an explicit yardstick, how far acceptance went, where it
+stopped, and why}''.
+
+\subsection{1.3 Contributions (three)}\label{contributions-three}
+
+\textbf{Contribution 1 (method): a machine-checkable acceptance
+discipline.} The \textbf{five-piece} yardstick (positive /
+counterexample / ablation / argument / \textbf{compilability}) --- the
+last piece exists because 42 of 48 ``type-checking passes'' models
+failed to compile. The \textbf{counterexample discipline is mechanized}:
+14 counterexamples must return \texttt{rc=1} \emph{and} a diagnostic
+pointing at the claimed constraint --- a trap we fell into 10 times
+before scripting it. Plus \textbf{control experiments} (``find an
+official sample using the same idiom first'', 12 rounds to learn) and
+\textbf{gap probes} (ill-formed programs the type layer \emph{accepts}).
+
+\textbf{Contribution 2 (empirical): how far ATS 0.4.2 got us.} Four
+invariant-level mechanisms accepted \textbf{4/4}; of 82 models, the
+\textbf{48 passing \texttt{-tc} all compile (48/48; denominator 48)};
+whole-system G1 \textbf{4/5} and G2 \textbf{layer B} (type-level
+interleaving plus one explicitly reified pointer-arithmetic step,
+\emph{not} purely type-level); \textbf{four runtime evidences}
+(same-cycle read/write \texttt{RUNTIME-OK\ x=42}, per-cell multi-element
+\texttt{MULTI-OK\ x0=42\ x1=43\ x2=44}, dual-buffer
+\texttt{DUAL-OK\ b0=42\ b1=43\ b2=44}, ring-queue FIFO
+\texttt{QUEUE-OK\ p0=42\ p1=43\ p2=44\ p3=45}), each with a negative
+control; \textbf{seven writing/build causes} behind all 38 compile
+failures (\textbf{none} a language defect); and a concurrency API check
+(\texttt{condvar\_wait} blocks, releases the mutex, and is woken by
+\texttt{signal}, with a negative control in which both threads park).
+
+\textbf{Contribution 3 (boundaries): eight limits, one by one} (\S{}4.6),
+in two families --- \textbf{expressiveness} (singletons only within one
+cycle; \texttt{int?} cells unreadable across cycles; \texttt{INV}
+undefined; no static modular arithmetic; state via an explicit value
+witness) and \textbf{platform and trust} (G2 only layer B; ``mutual
+exclusion'' carries one \texttt{\$UN.cast} trust; no \texttt{spin}
+here). Each comes with a program anyone can rerun.
+
+\subsection{1.4 Structure}\label{structure}
+
+\S{}2 explains ATS2's two-stage compilation and states the seven
+conventions (phenomenon / fix / basis); \S{}3 presents the method; \S{}4
+reports results; \S{}5 discusses whether these boundaries are
+implementation limits or inherent to the method, and contrasts the
+trade-off with seL4; \S{}6 positions related work; \S{}7 closes with what we
+did, \textbf{what we did not do}, and next steps with cost estimates.
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+\section{2 Background: Two-Stage Compilation and Seven Implicit
+Conventions}\label{background-two-stage-compilation-and-seven-implicit-conventions}
+
+\subsection{2.1 Two-stage compilation: type checking is not
+compilation}\label{two-stage-compilation-type-checking-is-not-compilation}
+
+ATS2 (Postiats) does not compile in one go; the chain has a clean seam:
+
+\begin{verbatim}
+source (.dats/.sats) --patsopt -tc--> type checking + constraint solving (rc = 0 / 1)
+                     --patsopt -cc--> C source (code generation; TYPERASE happens here)
+                     --clang/cc-----> executable (C may still carry PMV* placeholders)
+\end{verbatim}
+
+In our project this chain repeatedly \textbf{failed to compose}: a
+program can (1) return 0 from \texttt{patsopt\ -tc}, (2) still be
+rejected during \texttt{-cc} with
+\texttt{{[}fun{]}\ should\ be\ replaced\ with\ {[}prfun{]}} (an
+erasure-stage error, note), or (3) emit C containing an
+\textbf{uninstantiated template name} such as
+\texttt{PMVtmpltcstmat{[}0{]}(mutex\_lock\textless{}\textgreater{})} and
+be refused by clang (note). We record this as \textbf{note}:
+\texttt{-tc} passing is neither ``it compiles'' nor ``it runs''. It is
+not a language defect but a fact about \emph{what the yardstick covers}:
+\texttt{-tc} covers the type layer only, while landing in C depends on
+writing conventions that the documentation does not state.
+
+The consequence for methodology is that \textbf{acceptance must watch
+two return codes}: every positive example in our regression must satisfy
+\texttt{patsopt\ -tc\ $\rightarrow$\ 0} \textbf{and}
+\texttt{patscc\ -c\ $\rightarrow$\ 0\ error}. This is why (e) exists in the
+five-piece yardstick (\S{}3.1).
+
+\subsection{2.2 The seven implicit
+conventions}\label{the-seven-implicit-conventions}
+
+All seven are measured: the same idiom reproduces across dozens of
+files, and flipping it turns the same batch green at once. We keep
+\textbf{one complete diagnostic} (cause \textcircled{7}) plus one short verbatim
+fragment per other cause.
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 6\tabcolsep) * \real{0.2500}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+\#
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Phenomenon (the \texttt{-tc} / \texttt{-cc} decoupling)
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Fix
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Basis
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\textbf{\textcircled{1}} & all \texttt{-tc} green, \texttt{patscc\ -c} fails broadly
+with \texttt{PMVtmpltcstmat}; scan: \textbf{10 of 82 compile (38 fail)}
+& \texttt{\#include\ "share/atspre\_staload.hats"} first line of every
+\texttt{.dats}: \textbf{10 $\rightarrow$ 41} (38 $\rightarrow$ 7) & \note/\note; {[}note{]} note;
+control \texttt{fibmem.dats} (note) \\
+\textbf{\textcircled{2}} & \texttt{-tc} \textbf{rc=0}, \texttt{-cc} fails at
+\textbf{TYPERASE}:
+\texttt{{[}fun{]}\ should\ be\ replaced\ with\ {[}prfun{]}} & declare
+and implement as \texttt{prfun} / \texttt{primplmnt} & note; note (the
+book: \texttt{prfun} \emph{is} a proof function) \\
+\textbf{\textcircled{3}} & a proof bound with \texttt{prval}, consumer still
+\texttt{fun} $\Rightarrow$ codegen emits \texttt{PMVerr} & make the consumer
+\texttt{prfun} too & note (the propagation chain of note) \\
+\textbf{\textcircled{4}} & illegal C, e.g.~\texttt{buf\_nl()\ atslab\_\_0} (function
+name as a type) & \texttt{abstype\ T(n:int)} $\rightarrow$ \texttt{datatype} /
+\texttt{dataview}; \textbf{not equivalent} (\texttt{abstype} has no
+runtime representation, \texttt{datatype} has a constructor) & note;
+note/note (three-way control: only \texttt{abstype} fails) \\
+\textbf{\textcircled{5}} & a \texttt{prfun} holding a runtime pointer:
+\texttt{some\ disallowed\ effects} (must be pure); reverting to
+\texttt{fun}: \texttt{PMVerr} --- roads mutually exclusive &
+\textbf{structural separation}: \texttt{fun} holds the pointer and
+allocates, \texttt{prfun} consumes a pure \texttt{dataview} ticket,
+hand-over via one \texttt{prval} $\Rightarrow$ \texttt{abl\_len} green,
+\textbf{48/48} & note (cause 5); \note \\
+\textbf{\textcircled{6}} & everything compiles, \textbf{linking} fails:
+\texttt{\_atsruntime\_mfree\_undef} &
+\texttt{patscc\ -DATS\_MEMALLOC\_LIBC} (mandatory for runtime probes;
+first piece that makes anything \emph{run}) & note; note/note \\
+\textbf{\textcircled{7}} & \texttt{-tc} \textbf{rc=0}, \texttt{patscc\ -c} gives
+\textbf{12 errors}, C keeps \textbf{uninstantiated template names}
+(below) & (i) implementations split: \texttt{athread.dats} has only
+\texttt{\_exn} wrappers,
+\texttt{mutex\_*}/\texttt{condvar\_*}/\texttt{spin\_*} live in
+\texttt{athread\_posix.dats} --- \textbf{both must be
+\texttt{staload}-ed}; (ii) libats inserts no C header, so the unit needs
+\texttt{\%\{\^{}\ \#include\ \textless{}pthread.h\textgreater{}\ \%\}} $\Rightarrow$
+\textbf{12 $\rightarrow$ 3 $\rightarrow$ 0 errors}, prints \texttt{LIBATS-MUTEX-OK} & note;
+note; control \texttt{test\_nwaiter.dats} \\
+\end{longtable}
+}
+}
+
+The single complete diagnostic kept in the paper (cause \textcircled{7}):
+
+\begin{verbatim}
+ATSINSmove_void(tmp14, PMVtmpltcstmat[0](mutex_lock<>)(tmp1)) ;
+ATSINSmove_void(tmp17, PMVtmpltcstmat[0](mutex_unlock<>)(tmp1)) ;
+\end{verbatim}
+
+\subsection{2.3 Why these seven are not ``toolchain
+limitations''}\label{why-these-seven-are-not-toolchain-limitations}
+
+\textbf{(a) Fixing them turns things green, and not just one file.}
+Three jumps: \textbf{10 compiled / 38 not} (of 82) $\rightarrow$ after the include
+\textbf{41 / 7} $\rightarrow$ after causes \textcircled{2}--\textcircled{5} \textbf{48/48} among
+\texttt{-tc}-passing models. A language that ``cannot do it'' would not
+behave like ``one line turns 31 files green''.
+
+\textbf{(b) Official control samples use the same idioms.} The official
+\texttt{fibmem.dats} uses the same \texttt{array\_ptr\_alloc}, compiles,
+and its C also holds 48 \texttt{PMV} occurrences --- the only difference
+is one include line (note, 12 rounds to think of). For cause \textcircled{7},
+\texttt{test\_nwaiter.dats} loads both \texttt{.dats} files and inserts
+the C header (lines 8--17).
+
+\textbf{(c) The official documentation concedes imperfection --- about
+verification strength, not compilability.} For circular buffers (\cite{atsbook})
+the author gives two implementations that \emph{deliberately avoid proof
+construction}, ``not guaranteed to be type-safe'', and notes that
+``anyone who tries to give a type-safe implementation \ldots{} should
+likely find some genuine appreciation for this point''. For linear
+channels (\cite{atsbook}) the approach is called \textbf{``programmer-centric''},
+with correctness ``not formally established in an objective manner''.
+The community's own position is thus that the type layer carries a lot
+while part of whole-system assurance stays with the programmer --- the
+position our claims are calibrated to.
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+\section{3 Method: Acceptance, Mechanized Counterexamples, Control
+Experiments, Layer Tags, Gap
+Probes}\label{method-acceptance-mechanized-counterexamples-control-experiments-layer-tags-gap-probes}
+
+\subsection{3.0 What ``a mechanism is accepted'' means --- and the
+terminology}\label{what-a-mechanism-is-accepted-means-and-the-terminology}
+
+The object we want to accept is an invariant of microkernel IPC,
+e.g.~``a sender must not use the buffer after handing it over''. In ATS
+such an invariant is naturally written as a type, which invites a
+specific mis-conclusion:
+
+The whole method exists to dismantle that sentence, because it conflates
+three different things: \textbf{expression} (a view/static term appears)
+is not \textbf{constraint}; \textbf{compilation} (\texttt{-tc}, plus
+\texttt{-cc} per (e)) is not \textbf{biting}; and a
+\textbf{counterexample returning \texttt{rc=1}} is not evidence unless
+the diagnostic points at the claimed constraint (\S{}3.2).
+
+So ``accepted'' is a five-item checklist, not a boolean.
+\textbf{Terminology} (used consistently throughout; the Chinese draft
+has the same table):
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Term
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Meaning
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Status in this paper
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\textbf{acceptance} & the five-piece judgement, mechanically runnable &
+what we do \\
+\textbf{verification} & a \textbf{machine-checked theorem} & \textbf{0}
+--- we have none \\
+\textbf{argument} & the A2 form: action $\rightarrow$ invariant $\rightarrow$ basis $\rightarrow$ ablation;
+structured, human-written & 4 mechanisms \\
+\textbf{empirical evidence} & measured output (run results, return
+codes, verbatim diagnostics) & 4 runtime evidences + API probes \\
+\end{longtable}
+}
+}
+
+This distinction is not pedantry: every historical error in this project
+came from mixing the four (``expression'' reported as ``biting'',
+``ablation \texttt{rc=0}'' reported as ``the property holds'').
+Identifiers of the form \textbf{P-nnn / D-nnn / KG-nnn / M-nnn} are
+engineering-log entry numbers of this project, cited for traceability
+only; the log itself is not part of this paper.
+
+\subsection{3.1 The five-piece acceptance discipline, and its two
+levels}\label{the-five-piece-acceptance-discipline-and-its-two-levels}
+
+A mechanism is accepted only if all five pieces are delivered:
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Piece
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Criterion
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Error it prevents
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\textbf{(a) positive} --- a compliant use passes & \texttt{-tc\ =\ 0}
+\textbf{and} \texttt{-cc\ =\ 0\ error}, plus expected runtime output if
+asserted & a constraint so strong it rejects correct use \\
+\textbf{(b) counterexample} --- a violating use is rejected &
+\texttt{rc\ =\ 1}, \textbf{and the diagnostic points at the claimed
+constraint} (\S{}3.2) & being stopped by \emph{another} reason (AP-3) \\
+\textbf{(c) ablation} --- mechanism removed, counterexample now passes &
+\texttt{rc\ =\ 0}, \textbf{only difference = the ablated dimension}, no
+leftover assertion & ``the thing that stopped it was not what I
+claimed'' (\textbf{G1's index dimension has no (c)}) \\
+\textbf{(d) argument (A2)} --- action $\rightarrow$ invariant $\rightarrow$ basis $\rightarrow$ argument
+ablation & every conclusion answers ``which \emph{implementation
+action}, if removed, kills which invariant'' & proving the type layer
+only, never explaining the implementation \\
+\textbf{(e) compilability} --- the files really produce legal C &
+\texttt{patscc\ -c} $\rightarrow$ \textbf{0 error} & ``\texttt{-tc} passes but C
+breaks'' (note); G2 also needs a \textbf{layer tag} \\
+\end{longtable}
+}
+}
+
+\textbf{Two levels.} \emph{Invariant level}: I1/I3/I4/state, each
+independently through the five pieces. \emph{G1 (juxtaposition)}: the
+five dimensions coexist in one model, each dimension through the five
+pieces (the index dimension's (c) is intrinsic --- \S{}4.3); \emph{G2
+(interleaving)}: at least one pair mutually constrains, plus a
+\textbf{layer tag} (\S{}3.4).
+
+\textbf{Three-piece is not mechanism acceptance.} Early rounds used only
+(a)(b)(c) until a scan showed \textbf{42 of 48 ``type-checking passes''
+models failed to compile} --- three pieces complete, still trapped by
+note. Hence (e), and hence two different units of acceptance.
+
+\textbf{Two uses of ``ablation''.} \emph{Mechanism} ablation removes a
+type-level constraint (shared quantifier, \texttt{slot\ i}) and expects
+\texttt{rc=1}$\rightarrow$\texttt{rc=0}; \emph{argument} ablation removes an
+\textbf{implementation action} (e.g.~\texttt{!q\ :=\ v}) and expects the
+invariant to fail. The trap: under mechanism ablation, \texttt{rc=0} is
+evidence of \textbf{mechanism loss}, not success. The regression encodes
+both.
+
+\textbf{Why ablation is hardest to keep clean.} Copying a counterexample
+drags in a second constraint you did not notice (note). Rule: the
+ablated file keeps \textbf{only the one difference}; if only a
+\emph{removal} is possible (note: with an unknown \texttt{dataview}
+index one can neither destructure nor construct), the record must state
+\textbf{what was removed and why relaxation was impossible} --- removal
+is strictly weaker than relaxation.
+
+\subsection{3.2 Mechanized counterexample discipline
+(AP-3)}\label{mechanized-counterexample-discipline-ap-3}
+
+\textbf{\texttt{rc=1} is only necessary.} One must open the diagnostic
+and confirm it points at the claimed constraint, otherwise the
+counterexample tested nothing. We call this failure mode \textbf{AP-3}
+and hit it \textbf{10 times} in this project; three instances: a slot
+proof left unconsumed made an ``out-of-bounds'' counterexample return
+\texttt{rc=1} for an unrelated reason (note); \texttt{staload} paths
+resolve against the \emph{current working directory}, so an ablation
+``failed'' for a missing file (note, note); a copied ablation still
+carried a second assertion (note).
+
+\textbf{Mechanization.} After the tenth time we scripted the discipline:
+
+\begin{verbatim}
+neg_kw <label> <file> <kw1> [kw2]
+# asserts rc=1 AND that stderr contains ALL keywords
+\end{verbatim}
+
+The suite now covers \textbf{14 counterexamples} (10 when the decision
+was taken; the dual buffer added 2, the ring queue 2 --- the script's
+\texttt{grep\ -c\ "\^{}neg\_kw\ "} is the source of truth). Keywords
+come from the \textbf{verbatim static terms} of real diagnostics
+(\texttt{S2Eintinf(5)}, \texttt{S2Ecst(\textless{})}), never from prose.
+A self-test replaces every keyword with a nonexistent string
+(\texttt{NEGKW\_FAKE=1}) and the regression must then fail naming each
+mismatch: relaxing AP-3 back to ``check \texttt{rc} only'' breaks the
+negative control.
+
+\subsection{3.3 Control experiments: before blaming the tool, find an
+official
+sample}\label{control-experiments-before-blaming-the-tool-find-an-official-sample}
+
+Our biggest methodological failure was not technical. \textbf{note}:
+from \note we attributed \texttt{PMVtmpltcstmat} to ``toolchain
+limitations'' and circled inside the toolchain for \textbf{12 rounds};
+the answer was anticlimactic --- the official \texttt{fibmem.dats} (same
+API, compiles) differed by one \texttt{\#include}. \textbf{note}:
+designing G2 we concluded ``ATS's \texttt{ptr} has no offset view''; a
+later \texttt{grep} of \texttt{prelude/SATS/array\_prf.sats} found
+\texttt{array\_v\ (a,\ l+i*sizeof(a),\ n-i)} and
+\texttt{array\_v\_split\_at} already there --- the seventh instance of
+``we did not check the API''.
+
+Two rules follow: (1) \textbf{find a control sample} (same API, same
+version, someone else's code that compiles) before considering an
+external cause; (2) \textbf{grep the library signatures} before
+declaring ``the language cannot express X'' (note). Layers used:
+\textbf{C1 idiom control} (\texttt{abstype}$\rightarrow$\texttt{datatype},
+\texttt{fun}$\rightarrow$\texttt{prfun}), \textbf{C4 hand-written C control},
+\textbf{official-sample control} (causes \textcircled{1}\textcircled{7}).
+
+\subsection{3.4 Whole-system acceptance: G1, G2 and the layer
+tags}\label{whole-system-acceptance-g1-g2-and-the-layer-tags}
+
+G1/G2 are defined in \S{}3.1. Why ``interleaving'' needs a \textbf{layer
+tag}: ``are the two dimensions connected by the type system, or by us?''
+has different answers for different designs, and without a tag one
+silently inflates the claim.
+
+Three layers: \textbf{A} --- interleaving guaranteed by typing rules
+alone, no extra runtime step (\textbf{not reached}); \textbf{B} ---
+type-level relation \textbf{plus one explicit pointer-arithmetic step},
+isomorphic to arithmetic the library already does (\textbf{G2 sits
+here}); \textbf{C} --- maintained only by runtime checks (\textbf{not
+used}).
+
+G2's substance: \texttt{slot\ i} and the offset view
+\texttt{array\_v\ (a,\ l+i*sizeof(a),\ 1)} locate each other via
+\texttt{ptr\_add\textless{}int\textgreater{}(p,\ idx)}, whose
+\textbf{return type carries the offset}
+\texttt{ptr\ (l\ +\ i*sizeof(a))} --- an \emph{explicit rendering} of
+arithmetic \texttt{array\_ptr\_takeout} already does, not a new runtime
+assumption. Wording is fixed: \textbf{``type-level interleaving plus one
+explicit pointer-arithmetic step''}.
+
+\subsection{3.5 Gap probes: evidence of what the type layer cannot
+express}\label{gap-probes-evidence-of-what-the-type-layer-cannot-express}
+
+Positive results alone suggest there is no boundary, so we add
+\textbf{reverse evidence}: build a \emph{semantically wrong} program; if
+the type layer \textbf{accepts} it, the acceptance plus a wrong runtime
+value \textbf{proves the property is not in the type layer}.
+
+Concrete instance (note / \texttt{pB\_gap\_no\_mod\_eq.dats}): the
+ring queue's missing invariant is
+\texttt{count\ =\ (tail\ -\ head\ +\ n)\ mod\ n}. We push one element
+(\texttt{count=1}, \texttt{tail=1}) and then pop with \texttt{head=2}
+(inconsistent with \texttt{tail}). If the type layer could express the
+equation this must be rejected; in fact \texttt{-tc} returns \textbf{0}
+and the run reads back a \textbf{stale 0} instead of 42. This single
+counter-evidence says more about the boundary than any number of
+positive examples: \textbf{full/empty are caught, the equation is not}.
+
+Rules: (1) gap probes enter the regression as \textbf{reverse
+assertions} --- \texttt{-tc} expected \textbf{0}, not 1; (2) the
+converse is asserted too: if it ever returns \texttt{rc=1} the
+regression fails with ``gap probe invalidated'', since the boundary
+statements would need rewriting; (3) a gap probe never stands alone ---
+it is reported next to the positive/counterexample/ablation triple.
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+\section{4 Results}\label{results}
+
+\subsection{4.1 Type-level results: four invariant-level mechanisms,
+4/4}\label{type-level-results-four-invariant-level-mechanisms-44}
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Mechanism (invariant kept)
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Implementation action (A2 ``action'')
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Positive / counterexample / ablation
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\textbf{I1 ownership transfer} (no use after hand-over) & signature
+\emph{consumes} \texttt{array\_v}; \texttt{takeout} removes,
+\texttt{restore} returns a new view & \texttt{pos/ok\_lifecycle.dats} /
+\texttt{neg/neg1\_use\_after\_send.dats}
+(\texttt{pf\ is\ no\ longer\ available}) /
+\texttt{ablation/abl1\_i1.dats} (rc=0) \\
+\textbf{I3 no leak} (every allocation freed or transferred) &
+\texttt{array\_v} + \texttt{mfree\_gc\_v} handed to
+\texttt{array\_ptr\_free} & \texttt{mem/pos.dats} /
+\texttt{neg/neg1\_no\_free.dats}
+(\texttt{{[}pfgc{]}\ needs\ to\ be\ consumed}) / \textbf{N/A} (note) \\
+\textbf{State machine 0$\rightarrow$1$\rightarrow$2} (no skipping) & \texttt{send} fixes 0$\rightarrow$1,
+\texttt{recv} fixes 1$\rightarrow$2; \textbf{no function} does 0$\rightarrow$2 &
+\texttt{ipc\_full/pos\_full.dats} / \texttt{neg\_state.dats}
+(\texttt{0==1}) / \texttt{abl\_state.dats} (rc=0) \\
+\textbf{I4 no duplicate delivery} & delivery requires \texttt{msgst\ 0}
+& \texttt{pos/ok\_lifecycle.dats} / \texttt{neg\_i4\_double.dats}
+(\texttt{1==0}) / \texttt{abl\_i4\_double.dats} (rc=0) \\
+\end{longtable}
+}
+}
+
+\emph{Basis} (dropped from the table): typing rules +
+\texttt{array.sats:267-277} (I1), \texttt{array.sats:293-298} (I3),
+\texttt{dataview} index unification (state), typing rules (I4). I3's
+(c)/(e) are N/A (note): its positive example doubles as the ablation,
+and its counterexample is inherently \texttt{rc=1}, where compilability
+is not a meaningful judgement.
+
+\textbf{Five dimensions in one signature} (\texttt{ipc\_at}): value
+\texttt{int\ c} + length \texttt{int\ n} + state \texttt{msgst} + index
+\texttt{size\_t\ i} + slot \texttt{slot\ i} hold \emph{simultaneously}.
+Two counterexamples hit two different constraints with different
+diagnostics --- out-of-bounds $\rightarrow$ \texttt{5\ \textless{}\ 5}; slot
+mismatch $\rightarrow$ \texttt{S2Eeqeq(3;\ 2)} --- which shows the two dimensions
+act \textbf{independently} (it is not one diagnostic incidentally
+covering two things).
+
+\textbf{Honesty note (4.1).} These four are \textbf{invariant-level}
+(each accepted independently), \textbf{not} whole-system level;
+citations must carry the level (note/note). The three files that do
+not compile (\texttt{abl2\_i2}, \texttt{abl\_len}, \texttt{abl3\_i3})
+are \textbf{not} on the acceptance path of these four (note); their
+conclusions were absorbed into note/note/note.
+
+\subsection{\texorpdfstring{4.2 Compilability: 48/48 (denominator = the
+48 that pass
+\texttt{-tc})}{4.2 Compilability: 48/48 (denominator = the 48 that pass -tc)}}\label{compilability-4848-denominator-the-48-that-pass--tc}
+
+\textbf{The denominator, stated up front.} The scan covered the model
+set then containing \textbf{82 \texttt{.dats} files}; \textbf{48 of them
+pass \texttt{-tc}} (the other 34 are \emph{expected counterexamples});
+\textbf{all 48 compile with 0 errors} $\Rightarrow$ \textbf{48/48 = 100\%}. Writing
+``all 82 compile'' would be wrong.
+
+\textbf{Repair chain (three jumps, caused by the seven conventions).}
+Baseline (\note/\note): \textbf{10 compiled / 38 not} (\texttt{-tc}
+failing 34). Adding the include (\note/\note, cause \textcircled{1}): \textbf{41 / 7}
+(still 34 failing \texttt{-tc}). After \textcircled{2}--\textcircled{5} (\note--\note:
+\texttt{fun}$\rightarrow$\texttt{prfun}, \texttt{prval} propagation,
+\texttt{abstype}$\rightarrow$\texttt{datatype}, structural separation):
+\textbf{48/48, 0 not compiled}. The scope of all three numbers is the
+82-file model set, not the whole tree.
+
+\textbf{Whole-tree snapshot (Appendix A).} After adding the dual buffer,
+the ring queue, G2 and 20+ probes, whole-tree numbers differ from the
+82-file scope: \textbf{121 files / 77 green on both \texttt{-tc} and
+\texttt{-cc} / 1 passing \texttt{-tc} but failing \texttt{-cc} / 43
+failing \texttt{-tc}}. The ``1'' is not a regression failure but a
+\textbf{deliberately kept evidence file} (\texttt{pB\_mutex\_only.dats},
+12 errors) --- the pre-fix state of cause \textcircled{7}.
+
+\textbf{Honesty note (4.2).} \textbf{48/48 is a compilation milestone,
+not project completion}: it says only that, under our writing
+conventions, everything the type layer accepts also reaches C. It says
+nothing about (i) runtime correctness, (ii) the invariants holding in
+the implementation, (iii) coverage of concurrency or multiple elements.
+Omitting the denominator, the scan date, or the seven causes turns this
+number into an overclaim.
+
+\subsection{\texorpdfstring{4.3 Whole-system results: G1 4/5, G2
+complete at \textbf{layer
+B}}{4.3 Whole-system results: G1 4/5, G2 complete at layer B}}\label{whole-system-results-g1-45-g2-complete-at-layer-b}
+
+\textbf{G1 (juxtaposition).} Five dimensions coexist in one signature
+and are accepted dimension by dimension: value $\checkmark$, length $\checkmark$, state $\checkmark$,
+index $\checkmark$ (ablation \textbf{intrinsic}, see below), slot $\checkmark$ $\Rightarrow$ \textbf{4/5
+complete}. The index dimension has no (c) because
+\texttt{array\_ptr\_takeout}'s official signature requires
+\texttt{\{i:nat\textbar{}i\textless{}n\}}: removing that constraint
+makes the function unusable, so an ``ablation'' does not exist (note,
+registered by name).
+
+\textbf{G2 (interleaving), \texttt{slot\ i} $\times$ offset view.} Positive
+\texttt{pos\_g2} (\texttt{-tc} 0 / \texttt{-cc} 0); counterexample
+\texttt{neg\_g2} gives \texttt{S2Eeqeq(S2Eintinf(2);\ S2Eintinf(3))}
+(pointing at the slot); ablation \texttt{abl\_g2} gives \texttt{rc=0}
+with the single difference being the removal of \texttt{slot} and
+\textbf{no leftover assertion}; argument in the accompanying argument
+note; all three compile.
+
+\textbf{Layer: B} --- \emph{type-level interleaving plus one explicitly
+reified pointer-arithmetic step}:
+\texttt{ptr\_add\textless{}int\textgreater{}(p,\ idx)} returns
+\texttt{ptr\ (l\ +\ i*sizeof(int))}, \textbf{isomorphic} to what
+\texttt{array\_ptr\_takeout} does internally --- an \emph{explicit
+rendering} of the same step, not a new runtime assumption.
+\textbf{Wording is fixed}: not ``purely type-level'', not
+``runtime-assisted''.
+
+\textbf{Honesty note (4.3).} G1's 4/5 does not mean ``almost there'':
+the missing dimension is \emph{structurally} unable to have an ablation.
+And G2 is \textbf{not} purely type-level, so one small step of the
+interleaving is not guaranteed by the type system. \texttt{pos\_g2}
+contains \textbf{no runtime read-back} (blocked across cycles by
+note); it verifies ``send + slot consumption'' only.
+
+\subsection{4.4 Runtime results: four evidences (single-threaded, n $\leq$ 3,
+call-level)}\label{runtime-results-four-evidences-single-threaded-n-3-call-level}
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+\#
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Scenario / file
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Output (and the negative control that must fail)
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+1 & same-cycle read/write \texttt{runtime-probe/rt.dats} &
+\textbf{\texttt{RUNTIME-OK\ x=42}} (assertion changed to \texttt{x=43} $\rightarrow$
+regression rc=1) \\
+2 & per-cell multi-element \texttt{multi-elem/multi.dats} &
+\textbf{\texttt{MULTI-OK\ x0=42\ x1=43\ x2=44}} (cell 1 written 99,
+asserted 43 $\rightarrow$ \texttt{-tc} rc=1, \texttt{S2Eeqeq(99;43)}) \\
+3 & dual buffer \texttt{dual-buf/pos\_dual.dats} &
+\textbf{\texttt{DUAL-OK\ b0=42\ b1=43\ b2=44}} (A written 99 $\rightarrow$
+\texttt{DUAL-FAIL}; send does not write B $\rightarrow$
+\texttt{DUAL-FAIL\ b0=0\ldots{}}) \\
+4 & ring queue FIFO \texttt{queue/pos\_queue.dats} &
+\textbf{\texttt{QUEUE-OK\ p0=42\ p1=43\ p2=44\ p3=45}} (FIFO assertion
+inverted $\rightarrow$ \texttt{QUEUE-FAIL}, \texttt{-tc} stays 0) \\
+\end{longtable}
+}
+}
+
+Negative controls are \textbf{part of the evidence}, not a footnote:
+(3)(ii) rules out ``B already held these values''; (4) rules out ``the
+type layer incidentally enforces order''.
+
+\textbf{Why ``per-cell single cycle'' is forced.} The intuitive design
+(write 3 cells, \texttt{restore}, read 3 cells, compare) fails at
+\texttt{-tc}: after \texttt{restore} the element type degrades to opaque
+\texttt{int} (note) and the assertion reports \texttt{tyleq}. Making
+each cell finish ``write $\rightarrow$ read $\rightarrow$ assert $\rightarrow$ \texttt{restore}'' inside its
+own cycle passes immediately. So this is \textbf{the only shape the type
+system offers}, not a dodge: singletons hold only within one cycle, and
+across cycles the value goes to runtime checking.
+
+\textbf{Honesty note (4.4).} All four are single-threaded, with buffers
+$\leq$ 3 cells, at call granularity. They do \textbf{not} establish (i)
+cross-cycle value singletons (note), (ii) arbitrary \texttt{n} (n=3 is
+hard-wired; generalisation needs a runtime loop, which conflicts with
+the static-bounds-only choice, note), or (iii) concurrency. The value
+assertions of \texttt{MULTI-OK} and \texttt{QUEUE-OK} are \emph{per
+cell, per cycle} --- \textbf{not} ``several values sent at once'', and
+reading them the other way overstates the result.
+
+\subsection{\texorpdfstring{4.5 Concurrency: API and a single
+wait/signal (\textbf{not} concurrency
+correctness)}{4.5 Concurrency: API and a single wait/signal (not concurrency correctness)}}\label{concurrency-api-and-a-single-waitsignal-not-concurrency-correctness}
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Probe
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Content
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Result (\texttt{-tc} / \texttt{-cc} both 0 error)
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+\texttt{pE1\_wait\_block} & single thread: lock $\rightarrow$ wait, nobody signals &
+\textbf{hangs} (alarm 3 s $\rightarrow$ rc=\textbf{142}) \\
+\texttt{pE2\_wait\_signal} & two threads: B waits, main signals after
+300 ms; second condvar stands in for \texttt{join} & \textbf{rc=0} \\
+\texttt{pE3\_nosignal} & negative control: no signal; main waits for
+``child finished'' & \textbf{rc=142} (both parked), no
+\texttt{WAKE-OK} \\
+\end{longtable}
+}
+}
+
+E2's timestamped output (timestamps printed from C with
+\texttt{printf}+\texttt{fflush}, not ATS \texttt{println!}):
+
+\begin{verbatim}
+[   0ms] B-LOCKED
+[   0ms] B-ENTER-WAIT
+[ 300ms] A-GOT-MUTEX (B released it inside wait)
+[ 300ms] A-SIGNALED / B-RETURNED-FROM-WAIT / WAKE-OK / CONDVAR-WAIT-OK
+run_rc=0
+\end{verbatim}
+
+One output establishes three things: \textbf{real blocking} (B enters
+wait at 0 ms and returns at 300 ms); \textbf{the mutex is released
+during wait} (main acquires it at 300 ms); \textbf{signal wakes the
+waiter} (\texttt{B-RETURNED} immediately after \texttt{A-SIGNALED}).
+
+A corollary: \textbf{no \texttt{praxi} is needed}. The book's channel
+uses \texttt{praxi\ \_\_assert\ ():\ vtakeout0(locked\_v(l1))}; we
+measured that \texttt{mutex\_lock}'s \texttt{locked\_v(l)} feeds
+\texttt{condvar\_wait} directly (\texttt{-tc} 0) --- that \texttt{praxi}
+belongs to the book's \emph{cast-based} structure, not to
+\texttt{condvar\_wait}.
+
+\textbf{Honesty note (4.5).} Put bluntly: we verified that the
+primitives work, not that concurrency works. A \textbf{single}
+wait/signal was verified --- no producer/consumer loop, no attached
+queue, no concurrent I1/I3/I4. ``Mutual exclusion'' also contains
+\textbf{one cast trust}: libats' mutex/condvar are linear, so
+cross-thread sharing needs \texttt{\$UN.cast} to a bare \texttt{ptr} and
+back, and each cast yields a \textbf{fresh existential \texttt{l}} ---
+the type layer no longer knows both threads touch the same object
+(note). So we must not write ``the type layer guarantees mutual
+exclusion''. \texttt{spin} is unavailable here (no
+\texttt{pthread\_spinlock\_t}); we use mutex + condvar.
+
+\subsection{4.6 Capability boundaries (negative results, listed one by
+one)}\label{capability-boundaries-negative-results-listed-one-by-one}
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+\#
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Boundary
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Evidence (strength)
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+B-1 & \textbf{singletons hold only within one \texttt{takeout} cycle};
+after \texttt{restore} the element type degrades to opaque \texttt{int}
+& note; \texttt{probe3\_restore\_takeout} (measured) \\
+B-2 & \textbf{\texttt{array\_v\ (int?,\ \ldots{})} cells cannot be read as
+\texttt{int} across cycles}; \texttt{array\_v\ (int,\ \ldots{})} only via
+\texttt{array\_ptr\_tabulate} & note; \texttt{p1/p4/p5/p6} (measured:
+\texttt{tyleq} \texttt{top(int)} vs \texttt{int}) \\
+B-3 & \textbf{\texttt{INV} has no definition and no runtime
+representation}; why indices are lost cannot be explained & note,
+three routes (confirmed-unfindable $\neq$ non-existent) \\
+B-4 & \textbf{the ring equation cannot be expressed}:
+\texttt{count\ =\ (tail-head+n)\ mod\ n}; only ``indices in range +
+full/empty'' is kept & note; gap probe accepts an inconsistent state,
+runtime reads stale 0 (counter-evidence) \\
+B-5 & \textbf{queue state is an explicit value witness}: \texttt{count}
+from the caller; a forged value cannot be caught & note / note
+(structural compromise) \\
+B-6 & \textbf{G2 reaches only layer B}: interleaving includes one
+pointer-arithmetic step & note; argument note \S{}8 (layer fixed) \\
+B-7 & \textbf{concurrent ``mutual exclusion'' contains one cast trust};
+no thread \texttt{join} API & note; \texttt{athread\_posix.dats:341}
+(measured + source) \\
+B-8 & \textbf{\texttt{spin} unavailable on this platform} (no
+\texttt{pthread\_spinlock\_t}) & \note/\note; SDK grep = 0 (platform
+fact) \\
+\end{longtable}
+}
+}
+
+Two families: \textbf{A --- expressiveness of the type layer}
+(B-1\ldots B-5), a structural shape of ATS 0.4.2's static-term/view
+machinery, not removable by better writing; \textbf{B --- platform and
+trust} (B-6\ldots B-8), partly shrinkable by stronger design (B-6/B-7)
+or by changing platform (B-8). For A the honest wording is ``we report
+the boundary'', for B ``we report the cost''; the two must not be mixed.
+
+\textbf{Honesty note (4.6).} These eight are \textbf{current boundaries,
+not future work}, and must be listed individually rather than merged
+into ``much remains to be done''. Wording matters: \texttt{INV} is
+``confirmed unfindable'', not ``non-existent''; B-4/B-5 are
+``\textbf{this writing style of ours} cannot express the
+equation/state'', not ``ATS cannot''.
+
+\section{5 Discussion: Two Kinds of Boundary, Two Kinds of
+Honesty}\label{discussion-two-kinds-of-boundary-two-kinds-of-honesty}
+
+\subsection{5.1 Family A: expressiveness of the type
+layer}\label{family-a-expressiveness-of-the-type-layer}
+
+Family A has five members (\S{}4.6): singletons hold only inside one
+\texttt{takeout} cycle (B-1); \texttt{array\_v\ (int?,\ \ldots{})} cells cannot
+be read as \texttt{int} across cycles (B-2); \texttt{INV} has no
+definition (B-3); there is no static modular arithmetic (B-4); queue
+state is carried by an explicit value witness (B-5). Five phenomena,
+\textbf{one underlying fact}:
+
+B-1 states this directly; B-2 is how it surfaces in element types
+(\texttt{top(int)} instead of \texttt{int}). B-3 is the \textbf{missing
+explanation}: \texttt{INV($\cdot$)} has no definition anywhere in
+\texttt{prelude}/\texttt{libats} (zero grep hits, zero occurrences in
+generated C), so we cannot explain \emph{why} \texttt{restore} drops the
+index --- B-1/B-2 remain, for us, an empirical regularity rather than a
+derived consequence. B-4 is an independent thread: static terms have no
+\texttt{mod}, so the ring equation cannot be expressed and only ``three
+quantities each in range plus full/empty preconditions'' survives; the
+equation is handed to runtime checking. B-5 is this limitation's
+\textbf{compromise form}: \texttt{count} is passed in as an explicit
+value witness, with the price that a forged value cannot be caught.
+
+\textbf{Implementation limit or inherent?} Our judgment: \textbf{B-1/B-2
+look like implementation limits, B-4/B-5 inherent.} Singletons are sound
+in themselves (exact to \texttt{int\ 42} within a cycle); degradation
+happens at the \emph{design choice} of folding views back, and a
+different view algebra (per-cell views + explicit tokens) might preserve
+precision across cycles --- \textbf{no evidence either way}. Static
+modular arithmetic, by contrast, asks a constraint solver to do number
+theory; a stronger solver moves the trade-off but does not remove it ---
+a methodological boundary, not a 0.4.2 one.
+
+The official documentation supports this split. For linear channels
+(\cite{atsbook}) the author calls the approach \textbf{``programmer-centric''}
+and says ``its correctness is not formally established in an objective
+manner''; for circular buffers (\cite{atsbook}) both implementations deliberately
+avoid proof construction. The community, in short, does not claim that
+the type layer reaches whole-system proof.
+
+\textbf{What this means.} Family A is neither ``we failed'' nor ``ATS
+cannot'': \emph{under this view algebra, exact expression ends here;
+beyond it the guarantee passes to runtime, backed by runtime evidence}
+--- what our four runtime evidences do.
+
+\subsection{5.2 Family B: platform and
+trust}\label{family-b-platform-and-trust}
+
+B-6 (G2 reaches only layer B), B-7 (concurrent ``mutual exclusion''
+carries one \texttt{\$UN.cast} trust, and there is no \texttt{join} API)
+and B-8 (\texttt{spin} unavailable on this platform) are not
+expressiveness problems; they are things \textbf{we are forced to
+trust}.
+
+Five trust points and their removability: \textcircled{1} \textbf{\texttt{ptr\_add}'s
+arithmetic step (B-6)} --- the ``offset = \texttt{i*sizeof}'' step lives
+in C, \textbf{partly removable} (an \texttt{array\_v\_split\_at} chain
+could discharge it, at a large complexity cost); \textcircled{2} \textbf{cross-thread
+identity (B-7)} --- sharing a linear mutex/condvar across threads
+requires \texttt{\$UN.cast}, and each cast yields a \textbf{fresh
+existential \texttt{l}}, so the type layer no longer knows both threads
+touch the same object --- \textbf{not easily removable} (it would need a
+view algebra that survives thread boundaries, in the session-types /
+separation-logic direction); \textcircled{3} \textbf{no \texttt{join} (B-7)} ---
+\texttt{athread} threads are detached, \textbf{easy} (a second condvar
+as completion signal, which we measured); \textcircled{4} \textbf{\texttt{spin}
+unavailable (B-8)} --- macOS SDK has no \texttt{pthread\_spinlock\_t},
+\textbf{disappears on another platform}; \textcircled{5} \textbf{``the whole array is
+initialised'' (B-2's positive use)} --- \texttt{array\_ptr\_tabulate}'s
+claim is library-guaranteed, \textbf{cannot be removed} (it belongs to
+the assumed-soundness family).
+
+\textbf{What this means.} The honest treatment of family B is not ``we
+used few casts'' but \textbf{naming each trust point in the trusted base
+and stating which conclusion depends on it}: ``our mutual-exclusion
+claim is meaningful only if two \texttt{\$UN.cast}s denote the same
+memory''. Ugly, but true; omitting it makes the claim false.
+
+\subsection{5.3 Contrast with seL4: a different position, not a weaker
+version}\label{contrast-with-sel4-a-different-position-not-a-weaker-version}
+
+{\def\LTcaptype{none} % do not increment counter
+{\small
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Dimension
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+seL4 (SOSP 2009, \cite{sel4sosp})
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+This paper
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Goal & end-to-end \textbf{machine-verified} microkernel (spec $\rightarrow$ binary)
+& type-level model + acceptance methodology, \textbf{no kernel} \\
+Coverage & functional correctness (IPC, scheduling, memory) & 4 IPC
+invariants + a five-dimension signature; \textbf{no boot/interrupts/page
+tables/scheduler} \\
+Cost & tens of person-years (no figure is stated in the abstracts of
+\cite{sel4sosp}/\cite{sel4tocs}/\cite{sel4cost}) & months, most of it spent on \textbf{writing
+pitfalls} (38 compile failures) \\
+Proof layer & yes (Isabelle/HOL, machine-checked) & \textbf{0} (argument
+forms + trusted assumptions) \\
+Failure mode & specification mismatch, assumption gaps & \textbf{writing
+pitfalls} (7 causes), expressiveness (family A), trust (family B) \\
+Feedback time & after design freeze, when change is expensive &
+\textbf{at coding time} (the type checker refuses immediately) \\
+\end{longtable}
+}
+}
+
+\textbf{What this means.} This paper is not a lightweight substitute for
+seL4; its value lies in \textbf{position} --- seL4's verification gives
+a final guarantee once the system works, whereas work like ours gives
+local, cheap, reproducible feedback as the code is written. They are
+different guarantees on different time scales. The cost must be admitted
+too: \textbf{local type-level guarantees do not compose into a
+whole-system guarantee} --- four invariants accepted individually do not
+make ``this IPC implementation correct'' (our model is single-threaded
+and its queue is n=3).
+
+\subsection{5.4 What this means for the ATS community and for
+newcomers}\label{what-this-means-for-the-ats-community-and-for-newcomers}
+
+\textbf{(a) The seven causes are documentation fixes.} \texttt{-tc}
+versus \texttt{-cc}, when to write \texttt{fun}/\texttt{prfun}, how
+\texttt{prval} propagates, the \texttt{abstype} codegen limitation, the
+wrapper/implementation split in \texttt{libats}, and how to insert C
+headers --- none of these are deep type theory, they are usage
+documentation. Cause \textcircled{7} deserves special mention: its diagnostic (an
+uninstantiated \texttt{mutex\_lock\textless{}\textgreater{}} left in C)
+reads like ``the library is broken'' and cost us a wrong conclusion
+first.
+
+\textbf{(b) The control-experiment habit generalizes.} ``Find an
+official sample using the same idiom first'' is language-independent. We
+spent 12 rounds in that hole (note) and once more in a sibling (note)
+--- a process failure, not an intelligence one. Checklist: (1) official
+sample? (2) another idiom? (3) another API? (4) another platform?
+
+\textbf{(c) Documentation gaps are research material.} note
+(\texttt{INV} undefined) is not ``we don't understand'', it is
+``\textbf{a key mechanism of the language has no published semantics}''.
+Such gaps compound: they keep every phenomenon that depends on the
+mechanism (B-1/B-2) at the level of empirical regularity. Registering
+them one by one (we have 15) is more useful than another ``tips and
+tricks'' note.
+
+\textbf{What this means.} If the paper is useful it is not for ``proving
+an IPC invariant'' but for handing the community a \textbf{reproducible
+friction list}: whoever attempts system-level verification in such a
+language can start from \S{}2.2 and \S{}4.6 and skip those 38 compile
+failures.
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+\section{6 Related Work}\label{related-work}
+
+\subsection{6.1 Machine-verified
+microkernels}\label{machine-verified-microkernels}
+
+\textbf{seL4} (Klein et al., 13 authors; SOSP 2009, pp.~207--220, \cite{sel4sosp};
+TOCS 32(1):1--70, 2014 \cite{sel4tocs}; CACM 53(6):107--115, 2010 \cite{sel4cost}) is the
+reference point: specification down to C and to the binary, functional
+correctness; the kernel is \textbf{8,700 lines of C plus 600 lines of
+assembly}, and the paper \textbf{explicitly assumes} compiler, assembly
+and hardware correct --- the trust boundary we discuss in \S{}5.2. (No
+person-year figure appears in any of the three abstracts, so we state
+none.) \textbf{CertiKOS} (Gu et al., 7 authors; OSDI 2016, pp.~653--669;
+\cite{certikos}): compositional layered verification --- each kernel function gets
+a \textbf{contextual refinement} proof (machine-checked in
+\textbf{Coq}), in \textbf{6,500 lines of C plus x86 assembly}. The
+\textbf{layering} idea is closest to us, but every CertiKOS layer has a
+machine-checked refinement proof, whereas our whole-system level has
+only juxtaposition (G1) and one interleaving pair (G2). \textbf{Rust +
+Verus line}: the mechanism is \textbf{Verus} (Lattuada et al., 9
+authors; PACMPL 7(OOPSLA1):286--315, 2023; \cite{verus}; its core notion is
+\emph{linear ghost types}), and a kernel-level instance is
+\textbf{Atmosphere} (Chen et al., 5 authors; \textbf{SOSP 2025},
+pp.~752--767; \cite{atmosphere}).
+
+The three differ in \textbf{trust base}, not strength: the Verus line
+trusts a mature language's semantics plus an SMT solver; we trust ``the
+ATS checker + seven writing conventions + a few \texttt{\$UN.cast}s''.
+\emph{Status}: all \textbf{A level (metadata verified)}; we have
+\textbf{not read the full texts of \cite{certikos}/\cite{verus}/\cite{atmosphere}}, so they are cited
+\textbf{for existence only}. (We twice failed to find Atmosphere and
+called it ``unavailable'' --- a search failure, left on record.)
+
+\subsection{6.2 Systems programming in dependently typed
+languages}\label{systems-programming-in-dependently-typed-languages}
+
+\textbf{Foundation}: \textbf{Applied Type System} (Xi; TYPES 2003 / LNCS
+2004, pp.~394--408; \cite{ats1}); ``programming and theorem proving in one
+language'' appears in \textbf{\cite{ats2}} (FroCoS 2005, pp.~310--320) and
+\textbf{\cite{ats3}} (ICFP 2005, pp.~66--77). Our work tests that claim
+empirically: it \textbf{holds} for expressing IPC invariants, but
+\textbf{the landing cost concentrates in writing conventions} (\S{}2.2).
+\textbf{Real system code in ATS}: \textbf{\cite{atslinux}} (Rui Shi; \textbf{PLPV
+2007}, pp.~41--46, DOI 10.1145/1292597.1292605) implements Linux device
+drivers. The difference from our work: it targets a single driver
+module, while we target a type-level model of IPC invariants plus an
+acceptance methodology, and we report the negative results (seven
+causes, eight boundaries). \textbf{Linear types and multicore in ATS}:
+\textbf{\cite{atsmc}} (Shi/Xi; Science of Computer Programming
+78(8):1176--1192, 2013) studies linear types for multicore programming
+--- \textbf{cited at title level only}: we could not obtain its
+abstract, so we assert nothing beyond its title. The ``mutual exclusion
+via a linear view plus one \texttt{\$UN.cast} trust'' of \S{}5.2 is of the
+same lineage, but we report only \textbf{how strong that mechanism is
+for IPC invariants}. \emph{Verification status}: \textbf{all four A
+level (metadata verified)}; (!) full texts not read, so existence-only
+citation.
+
+\subsection{6.3 The ``experience report'' tradition in formal
+methods}\label{the-experience-report-tradition-in-formal-methods}
+
+Our methodology is closer to an \textbf{experience report} than to a
+``new system'' paper: the seL4 team published accounts of what the
+effort taught them, whose value lies in \emph{which assumptions
+eventually bite}. Comparable knowledge in the dependently typed
+community is scattered over mailing lists and trackers with \textbf{no
+reproducible consolidation} --- our 10 pitfall notes and 15 knowledge
+gaps freeze it into runnable artefacts (gap probes, AP-3 keyword
+assertions, \texttt{NEGKW\_FAKE} self-tests). \emph{Status}: \textbf{our
+own characterisation}, not a literature claim.
+
+\subsection{6.4 Where this paper sits}\label{where-this-paper-sits}
+
+In one sentence: \textbf{not ``we verified X'', but ``while verifying X
+in ATS we found where the thresholds and boundaries are, and which
+failures were our own''.} Against seL4/CertiKOS we have neither proofs
+nor a kernel, only a cheap discipline that bites at coding time; against
+Verus/F* we neither generate code nor refine --- we accept a
+hand-written model and back ``model $\rightarrow$ runtime'' with runtime evidence.
+Read the contribution as ``\textbf{four invariants accepted + four
+runtime evidences + eight boundaries + seven causes}'', not as ``ATS can
+be proven to support a microkernel'', and not as ``this replaces machine
+verification''.
+
+\begin{center}\rule{0.5\linewidth}{0.5pt}\end{center}
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+\section{7 Conclusion}\label{conclusion}
+
+\subsection{7.1 Three sentences}\label{three-sentences}
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \textbf{What we did.} On ATS2 (Postiats 0.4.2) we built type-level
+  models of four IPC invariants (ownership transfer, no leak, state
+  machine, no duplicate delivery), accepted them with a
+  \textbf{five-piece discipline} (invariant level 4/4, five dimensions
+  in one signature, G1 4/5, G2 interleaving at layer B), and made them
+  \textbf{compile and run}: of 82 models, the 48 that pass \texttt{-tc}
+  all compile (48/48), plus four runtime evidences.
+\item
+  \textbf{What we found.} All 38 compile failures we hit trace back to
+  \textbf{seven writing/build conventions}, none to a language defect.
+  The real boundaries lie elsewhere: singletons are exact only within
+  one cycle, static terms have no modular arithmetic, and concurrent
+  mutual exclusion carries one \texttt{\$UN.cast} trust (eight
+  boundaries, \S{}4.6).
+\item
+  \textbf{Where the boundary is.} \textbf{The machine-checked proof
+  layer is 0}; our arguments are argument forms; all four runtime
+  evidences are single-threaded with $\leq$3 cells; concurrency is an API
+  check plus one wait/signal.
+\end{enumerate}
+
+\subsection{7.2 What is not done (item by
+item)}\label{what-is-not-done-item-by-item}
+
+\begin{itemize}
+\tightlist
+\item
+  \textbf{U-1 proof layer (status 0).} A2 arguments rest on ``the
+  checker is sound''; \textbf{no machine-checked proof object exists}.
+\item
+  \textbf{U-2 concurrency (API level).} Only
+  mutex/condvar/\texttt{condvar\_wait} was verified: no
+  producer/consumer loop, no concurrent I1/I3/I4.
+\item
+  \textbf{U-3 queue generalisation (n=3).} \texttt{n\ =\ 3} is
+  hard-wired; arbitrary \texttt{n} needs a runtime loop, conflicting
+ with static bounds (note).
+\item
+  \textbf{U-4 value content across cycles (runtime fallback).}
+ Singletons degrade after \texttt{restore} (note); assertions are per
+  cell, per cycle.
+\item
+  \textbf{U-5 no microkernel (model level).} No boot, interrupts, page
+  tables or scheduler; the \texttt{ipc} model is single-threaded, n $\leq$ 3.
+\item
+  \textbf{U-6 literature (metadata only).} Metadata verified for ten
+  sources, full texts not read; claims are existence-only.
+\item
+  \textbf{U-7 platform (single).} Results from macOS + clang 21 + GMP
+  variant only; Linux behaviour is an inference.
+\end{itemize}
+
+\subsection{7.3 Next steps (concrete actions and
+costs)}\label{next-steps-concrete-actions-and-costs}
+
+\textbf{Short term.} A \textbf{producer/consumer with both full and
+empty waiting} (two condvars, queue attached, \textbf{2--4 rounds};
+requires \texttt{libats/athread} + pthread in the trusted base);
+removing the probe's timing dependence (\textbf{\textless{} 1 round});
+the four family-B trust points into the trusted-base table
+(\textbf{\textless{} 1 round}).
+
+\textbf{Medium term (3--5 rounds).} A \textbf{stage-1 probe: can ATS
+write a bare-metal kernel skeleton} (interrupts off, stack, first page
+table, serial output) --- the only decisive experiment for ``is ATS
+suitable for kernels'', on which we have \textbf{no evidence}. If it
+fails, the deliverable is a ``hardware-level boundary'' list as in \S{}4.6.
+
+\textbf{Long term.} If the probe succeeds: attach the IPC models to real
+interrupt/scheduling paths and redo the five-piece acceptance at
+whole-system level. If it fails, \textbf{re-evaluate the language
+choice} and turn this into a fuller report on ``where dependently typed
+languages fit in systems work'' --- \S{}2.2 and \S{}4.6 are already half of
+it.
+
+\subsection{7.4 One sentence}\label{one-sentence}
+
+\subsection{Honesty notes (this
+section)}\label{honesty-notes-this-section}
+
+% references.tex ---  scripts/build-tex.py  full-en.tex
+% note docs/paper/CITATION_AUDIT.mdDOI/Crossref//
+\begin{thebibliography}{99}
+
+\bibitem{sel4sosp}
+G.~Klein, K.~Elphinstone, G.~Heiser, J.~Andronick, D.~Cock, P.~Derrin, D.~Elkaduwe, K.~Engelhardt, R.~Kolanski,
+M.~Norrish, T.~Sewell, H.~Tuch, S.~Winwood.
+\newblock seL4: Formal verification of an OS kernel.
+\newblock In \emph{Proc. 22nd ACM SIGOPS Symposium on Operating Systems Principles (SOSP)}, pp.~207--220, 2009.
+\newblock DOI: 10.1145/1629575.1629596.
+
+\bibitem{sel4tocs}
+G.~Klein, J.~Andronick, K.~Elphinstone, T.~Murray, T.~Sewell, R.~Kolanski, G.~Heiser.
+\newblock Comprehensive formal verification of an OS microkernel.
+\newblock \emph{ACM Transactions on Computer Systems}, 32(1):1--70, 2014.
+\newblock DOI: 10.1145/2560537.
+
+\bibitem{sel4cost}
+G.~Klein, J.~Andronick, K.~Elphinstone, G.~Heiser, D.~Cock, P.~Derrin, D.~Elkaduwe, K.~Engelhardt, R.~Kolanski,
+M.~Norrish, T.~Sewell, H.~Tuch, S.~Winwood.
+\newblock {seL4}: Formal verification of an operating-system kernel.
+\newblock \emph{Communications of the ACM}, 53(6):107--115, 2010.
+\newblock DOI: 10.1145/1743546.1743574.
+
+\bibitem{certikos}
+R.~Gu, Z.~Shao, H.~Chen, X.~Wu, J.~Kim, V.~Sj\"oberg, D.~Costanzo.
+\newblock {CertiKOS}: An extensible architecture for building certified concurrent {OS} kernels.
+\newblock In \emph{12th USENIX Symposium on Operating Systems Design and Implementation (OSDI)}, pp.~653--669, 2016.
+
+\bibitem{verus}
+A.~Lattuada, T.~Hance, C.~Cho, M.~Brun, I.~Subasinghe, Y.~Zhou, J.~Howell, B.~Parno, C.~Hawblitzel.
+\newblock Verus: Verifying Rust programs using linear ghost types.
+\newblock \emph{Proc. ACM Program. Lang.}, 7(OOPSLA1):286--315, 2023.
+\newblock DOI: 10.1145/3586037.
+
+\bibitem{atmosphere}
+X.~Chen, Z.~Li, J.~Zhang, V.~Narayanan, A.~Burtsev.
+\newblock Atmosphere: Practical verified kernels with Rust and Verus.
+\newblock In \emph{Proc. ACM SIGOPS 31st Symposium on Operating Systems Principles (SOSP)}, pp.~752--767, 2025.
+\newblock DOI: 10.1145/3731569.3764821.
+
+\bibitem{ats1}
+H.~Xi.
+\newblock Applied type system.
+\newblock In \emph{Types for Proofs and Programs (TYPES 2003)}, LNCS, pp.~394--408, 2004.
+\newblock DOI: 10.1007/978-3-540-24849-1\_25.
+
+\bibitem{ats2}
+S.~Cui, K.~Donnelly, H.~Xi.
+\newblock {ATS}: A language that combines programming with theorem proving.
+\newblock In \emph{Frontiers of Combining Systems (FroCoS)}, LNCS, pp.~310--320, 2005.
+\newblock DOI: 10.1007/11559306\_19.
+
+\bibitem{ats3}
+C.~Chen, H.~Xi.
+\newblock Combining programming with theorem proving.
+\newblock In \emph{Proc. 10th ACM SIGPLAN International Conference on Functional Programming (ICFP)}, pp.~66--77, 2005.
+\newblock DOI: 10.1145/1086365.1086375.
+
+\bibitem{atslinux}
+R.~Shi.
+\newblock Implementing reliable Linux device drivers in {ATS}.
+\newblock In \emph{Proc. 2007 Workshop on Programming Languages Meets Program Verification (PLPV)}, pp.~41--46, 2007.
+\newblock DOI: 10.1145/1292597.1292605.
+
+\bibitem{atsmc}
+R.~Shi, H.~Xi.
+\newblock A linear type system for multicore programming in {ATS}.
+\newblock \emph{Science of Computer Programming}, 78(8):1176--1192, 2013.
+\newblock DOI: 10.1016/j.scico.2012.09.005.
+
+\bibitem{atsbook}
+H.~Xi.
+\newblock \emph{Introduction to Programming in ATS}.
+\newblock Online book. Sections used: ``Locking and Unlocking'' (x4339), ``Linear Channels for Asynchronous {IPC}'' (x4387),
+``Array-Based Circular Buffers'' (x4302).
+\newblock \url{http://ats-lang.github.io/FROZEN000/DOCUMENT/INT2PROGINATS/HTML/book1.html}
+
+\end{thebibliography}
+
+\end{document}

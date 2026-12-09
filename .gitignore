@@ -1,0 +1,5 @@
+*.c
+*.o
+*.hi
+.DS_Store
+tmp/

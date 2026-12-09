@@ -1,0 +1,170 @@
+MANIFEST - files in this upload
+
+LICENSE                    MIT License (Copyright (c) 2026 XinYu Pan)
+.gitignore                 build artefacts and macOS noise
+paper/full-en.pdf          compiled paper (20 pages; body ends p18)
+paper/full-en.tex          LaTeX source (LNCS class)
+paper/references.tex       bibliography (12 entries, embedded thebibliography)
+scripts/regress-ablation.sh  regression: counterexamples, ablations, gap probes
+ipc-spec/**                135 model files (.dats/.sats/.inc)
+
+HOW TO REPRODUCE (no README by request; this is the only usage note)
+
+  1. Install ATS2 Postiats 0.4.2 (GMP variant) so that `patsopt` and `patscc` are on PATH.
+  2. Run the regression from the upload root:
+
+         PATSOPT=/path/to/patsopt ./scripts/regress-ablation.sh
+
+     Expected: exit code 0, every section reporting OK.
+
+  3. Rebuild the paper: pdfLaTeX twice on paper/full-en.tex
+     (needs llncs.cls from the Springer LNCS distribution).
+
+NOTE ON LIMITS: passing the regression means the negative examples and their
+ablations behave as claimed (rc=1 vs rc=0). It does not establish runtime
+correctness, concurrency, or any machine-checked proof.
+
+
+FILE LIST
+
+paper/full-en.pdf
+paper/full-en.tex
+paper/references.tex
+scripts/regress-ablation.sh
+ipc-spec/ablation/abl1_i1.dats
+ipc-spec/ablation/abl2_i2.dats
+ipc-spec/ablation/abl3_i3.dats
+ipc-spec/ablation2/abl_content.dats
+ipc-spec/ablation2/abl_len.dats
+ipc-spec/ablation3/abl_len_mem.dats
+ipc-spec/ablation4/abl_rw_value.dats
+ipc-spec/content/content.sats
+ipc-spec/content/content_impl.dats
+ipc-spec/content/neg_content.dats
+ipc-spec/content/pos_content.dats
+ipc-spec/dual-buf/abl_dual.dats
+ipc-spec/dual-buf/dual.sats
+ipc-spec/dual-buf/neg_dual_len.dats
+ipc-spec/dual-buf/neg_dual_state.dats
+ipc-spec/dual-buf/pos_dual.dats
+ipc-spec/dual-buf/probes/p1_read_uninit.dats
+ipc-spec/dual-buf/probes/p4_inv_transparent.dats
+ipc-spec/dual-buf/probes/p5_tabulate2.dats
+ipc-spec/dual-buf/probes/p6_tabulate3.dats
+ipc-spec/dual-buf/probes/p7_write_inited.dats
+ipc-spec/dual-buf/rt-negative/rt_neg_nocopy.dats
+ipc-spec/dual-buf/rt-negative/rt_neg_value.dats
+ipc-spec/idx/abl_idx.dats
+ipc-spec/idx/idx.sats
+ipc-spec/idx/idx_impl.dats
+ipc-spec/idx/neg_idx.dats
+ipc-spec/idx/pos_idx.dats
+ipc-spec/impl/ipc_impl.dats
+ipc-spec/impl/neg/neg1_use_after_send.dats
+ipc-spec/impl/neg/neg2_state_leak.dats
+ipc-spec/impl/pos_chain.dats
+ipc-spec/ipc.sats
+ipc-spec/ipc_full/_common.inc
+ipc-spec/ipc_full/abl_at_slot.dats
+ipc-spec/ipc_full/abl_i4_double.dats
+ipc-spec/ipc_full/abl_intw_len.dats
+ipc-spec/ipc_full/abl_intw_tie.dats
+ipc-spec/ipc_full/abl_intw_value.dats
+ipc-spec/ipc_full/abl_len.dats
+ipc-spec/ipc_full/abl_read_samecycle.dats
+ipc-spec/ipc_full/abl_state.dats
+ipc-spec/ipc_full/abl_val.dats
+ipc-spec/ipc_full/arg_abl_i1_borrow.dats
+ipc-spec/ipc_full/g2/abl_g2.dats
+ipc-spec/ipc_full/g2/g2.sats
+ipc-spec/ipc_full/g2/g2_impl.dats
+ipc-spec/ipc_full/g2/neg_g2.dats
+ipc-spec/ipc_full/g2/pos_g2.dats
+ipc-spec/ipc_full/ipc_at.sats
+ipc-spec/ipc_full/ipc_at_impl.dats
+ipc-spec/ipc_full/ipc_full.sats
+ipc-spec/ipc_full/ipc_full_impl.dats
+ipc-spec/ipc_full/ipc_intw.sats
+ipc-spec/ipc_full/ipc_intw_impl.dats
+ipc-spec/ipc_full/neg_at_oob.dats
+ipc-spec/ipc_full/neg_at_slot.dats
+ipc-spec/ipc_full/neg_i4_double.dats
+ipc-spec/ipc_full/neg_len.dats
+ipc-spec/ipc_full/neg_read_crossfunc.dats
+ipc-spec/ipc_full/neg_read_samecycle.dats
+ipc-spec/ipc_full/neg_state.dats
+ipc-spec/ipc_full/neg_val.dats
+ipc-spec/ipc_full/neg_value.dats
+ipc-spec/ipc_full/pos_at.dats
+ipc-spec/ipc_full/pos_full.dats
+ipc-spec/ipc_full/pos_intw.dats
+ipc-spec/ipc_full/pos_read_samecycle.dats
+ipc-spec/ipc_rw/abl_ipc_rw.dats
+ipc-spec/ipc_rw/ipc_byte.dats
+ipc-spec/ipc_rw/ipc_byte_assert_impossible.dats
+ipc-spec/ipc_rw/ipc_rw.sats
+ipc-spec/ipc_rw/ipc_rw_impl.dats
+ipc-spec/ipc_rw/neg_ipc_rw.dats
+ipc-spec/ipc_rw/pos_ipc_rw.dats
+ipc-spec/len/len.sats
+ipc-spec/len/len_impl.dats
+ipc-spec/len/neg_len.dats
+ipc-spec/len/pos_len.dats
+ipc-spec/len_mem/len_mem.sats
+ipc-spec/len_mem/len_mem_impl.dats
+ipc-spec/len_mem/neg/neg3_double_free.dats
+ipc-spec/len_mem/neg/neg4_out_of_bounds.dats
+ipc-spec/len_mem/neg1_len_mismatch.dats
+ipc-spec/len_mem/neg2_len_misuse.dats
+ipc-spec/len_mem/pos/pos_index_bound.dats
+ipc-spec/len_mem/pos.dats
+ipc-spec/len_mem/rw/neg_alias_write.dats
+ipc-spec/len_mem/rw/neg_double_write.dats
+ipc-spec/len_mem/rw/neg_rw_value.dats
+ipc-spec/len_mem/rw/pos_double_write.dats
+ipc-spec/len_mem/rw/pos_rw.dats
+ipc-spec/len_mem/rw/pos_sequential_write.dats
+ipc-spec/len_mem/rw/probe1_single_write.dats
+ipc-spec/len_mem/rw/probe2_second_write_read.dats
+ipc-spec/len_mem/rw/probe3_restore_takeout.dats
+ipc-spec/len_mem/rw/probe4_ascription.dats
+ipc-spec/len_mem/rw/rw_common.dats
+ipc-spec/len_mem/rw/rw_common.sats
+ipc-spec/mem/neg/neg1_no_free.dats
+ipc-spec/mem/neg/neg2_use_after_free.dats
+ipc-spec/mem/neg/neg3_free_after_send.dats
+ipc-spec/mem/pos.dats
+ipc-spec/multi-elem/multi.dats
+ipc-spec/neg/neg1_use_after_send.dats
+ipc-spec/neg/neg2_alias.dats
+ipc-spec/neg/neg3_leak.dats
+ipc-spec/neg/neg4_double_send.dats
+ipc-spec/pos/ok_lifecycle.dats
+ipc-spec/probe-abstype/p_concrete.dats
+ipc-spec/probe-abstype/p_datatype.dats
+ipc-spec/probe-abstype/p_dataview.dats
+ipc-spec/probe-abstype/probe.dats
+ipc-spec/probe-conc/pA_sats.dats
+ipc-spec/probe-conc/pB_mutex_libats.dats
+ipc-spec/probe-conc/pB_mutex_only.dats
+ipc-spec/probe-conc/pC_own_condvar.dats
+ipc-spec/probe-conc/pC_own_mutex.dats
+ipc-spec/probe-conc/pD_condvar_libats.dats
+ipc-spec/probe-conc/pE1_wait_block.dats
+ipc-spec/probe-conc/pE2_wait_signal.dats
+ipc-spec/probe-conc/pE3_nosignal.dats
+ipc-spec/queue/abl_queue.dats
+ipc-spec/queue/neg_queue_pop_empty.dats
+ipc-spec/queue/neg_queue_push_full.dats
+ipc-spec/queue/pos_queue.dats
+ipc-spec/queue/probes/pA_nextidx.dats
+ipc-spec/queue/probes/pB_gap_no_mod_eq.dats
+ipc-spec/queue/probes/pD_exist.dats
+ipc-spec/queue/probes/pH_cnt_witness.dats
+ipc-spec/queue/queue.sats
+ipc-spec/queue/rt-negative/rt_neg_fifo.dats
+ipc-spec/review/ghost_spec.dats
+ipc-spec/review/ghost_spec2.dats
+ipc-spec/runtime-probe/rt.dats
+LICENSE
+.gitignore
